@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# Virtual environments and local secrets
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+
+# Test artifacts and logs
+.pytest_cache/
+.coverage
+htmlcov/
+*.log
+
+# Generated application data
+data/chroma/
+data/sessions/
+
+# Ignore PDFs except redistributable prebuilt library documents
+*.pdf
+!data/prebuilt_pdfs/*.pdf
+
