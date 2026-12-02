@@ -1,5 +1,6 @@
 import logging
 
+
 from fastapi import FastAPI, File, UploadFile, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -15,6 +16,8 @@ from backend.generate import generate_answer
 from backend.speech import synthesize_speech
 from pydantic import BaseModel, Field
 from fastapi.responses import Response
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +42,7 @@ class AskRequest(BaseModel):
 
 
 class SpeakRequest(BaseModel):
-    text: str = Field(min_length=1, max_length=1500)
+    text: str = Field(min_length=1, max_length=10000)
     lang: str = "en"
 
 
@@ -59,43 +62,84 @@ def health():
     }
 
 
+
 @app.post("/upload")
 async def upload(file: UploadFile = File(...)):
     cleanup_sessions()
-    content = await file.read()
 
     max_bytes = settings.max_upload_mb * 1024 * 1024
-    if len(content) > max_bytes:
-        return JSONResponse(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            content={"detail": "File exceeds the 10 MB upload limit"},
-        )
-
-    if not content.startswith(b"%PDF-"):
-        return JSONResponse(
-            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-            content={"detail": "File is not a PDF"},
-        )
+    temp_path = None
 
     try:
-        pages = extract_pdf_pages(content)
+        # Save the PDF in chunks instead of loading it entirely into RAM.
+        with NamedTemporaryFile(suffix=".pdf", delete=False) as temp:
+            temp_path = Path(temp.name)
+            total_bytes = 0
+            pdf_header = b""
+
+            while True:
+                chunk = await file.read(1024 * 1024)
+
+                if not chunk:
+                    break
+
+                if not pdf_header:
+                    pdf_header = chunk[:5]
+
+                total_bytes += len(chunk)
+
+                if total_bytes > max_bytes:
+                    return JSONResponse(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        content={
+                            "detail": (
+                                f"File exceeds the "
+                                f"{settings.max_upload_mb} MB upload limit"
+                            )
+                        },
+                    )
+
+                temp.write(chunk)
+
+        if pdf_header != b"%PDF-":
+            return JSONResponse(
+                status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+                content={"detail": "File is not a PDF"},
+            )
+
+        pages = extract_pdf_pages(temp_path)
+
     except Exception:
+        logger.exception("PDF upload or extraction failed")
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             content={"detail": "The PDF could not be parsed"},
         )
 
+    finally:
+        if temp_path:
+            temp_path.unlink(missing_ok=True)
+
+        await file.close()
+
     if len(pages) > settings.max_pages:
         return JSONResponse(
             status_code=422,
-            content={"detail": f"PDF exceeds the {settings.max_pages}-page limit"},
+            content={
+                "detail": f"PDF exceeds the {settings.max_pages}-page limit"
+            },
         )
 
     extractable = [page for page in pages if page["text"]]
+
     if not extractable:
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            content={"detail": "No extractable text found; scanned PDFs are not supported"},
+            content={
+                "detail": (
+                    "No extractable text found; scanned PDFs are not supported"
+                )
+            },
         )
 
     if not settings.gemini_api_key:
@@ -105,6 +149,7 @@ async def upload(file: UploadFile = File(...)):
         )
 
     session = create_session(file.filename or "uploaded.pdf")
+
     chunks = chunk_pages(
         extractable,
         filename=file.filename or "uploaded.pdf",
@@ -116,30 +161,41 @@ async def upload(file: UploadFile = File(...)):
         client = genai.Client(api_key=settings.gemini_api_key)
         texts = [chunk["text"] for chunk in chunks]
         embeddings = []
+
         for index in range(0, len(texts), 100):
             response = client.models.embed_content(
                 model=settings.gemini_embed_model,
                 contents=texts[index:index + 100],
             )
-            embeddings.extend([item.values for item in response.embeddings])
+            embeddings.extend(
+                [item.values for item in response.embeddings]
+            )
+
     except Exception as exc:
-        logger.exception("Gemini embedding failed while processing PDF upload")
+        logger.exception(
+            "Gemini embedding failed while processing PDF upload"
+        )
+
         status_code = getattr(exc, "status_code", None)
+
         if status_code == 429:
             return JSONResponse(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 content={"detail": "Embedding quota reached"},
             )
+
         return JSONResponse(
             status_code=status.HTTP_502_BAD_GATEWAY,
             content={"detail": "Could not generate embeddings"},
         )
 
     chroma = chromadb.PersistentClient(path=str(settings.chroma_path))
+
     collection = chroma.get_or_create_collection(
         name=f"session_{session['session_id']}",
         metadata={"hnsw:space": "cosine"},
     )
+
     collection.add(
         ids=[chunk["id"] for chunk in chunks],
         embeddings=embeddings,
@@ -154,6 +210,7 @@ async def upload(file: UploadFile = File(...)):
         "chunks": len(chunks),
         "expires_at": session["expires_at"],
     }
+
 
 
 @app.post("/ask")

@@ -1,5 +1,5 @@
 """PDF extraction and chunk generation."""
-
+from pathlib import Path
 from io import BytesIO
 from uuid import uuid4
 from datetime import datetime, timezone
@@ -7,12 +7,26 @@ from datetime import datetime, timezone
 import pdfplumber
 
 
-def extract_pdf_pages(pdf_bytes: bytes) -> list[dict]:
+from pathlib import Path
+from io import BytesIO
+
+def extract_pdf_pages(pdf_source: bytes | str | Path) -> list[dict]:
     pages = []
-    with pdfplumber.open(BytesIO(pdf_bytes)) as pdf:
+
+    source = (
+        BytesIO(pdf_source)
+        if isinstance(pdf_source, bytes)
+        else pdf_source
+    )
+
+    with pdfplumber.open(source) as pdf:
         for page_number, page in enumerate(pdf.pages, start=1):
             text = (page.extract_text() or "").strip()
-            pages.append({"page": page_number, "text": text})
+            pages.append({
+                "page": page_number,
+                "text": text,
+            })
+
     return pages
 
 

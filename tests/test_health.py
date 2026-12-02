@@ -58,12 +58,22 @@ def test_ask_requires_session_id_for_session_scope():
     assert response.status_code == 422
 
 
-def test_speak_rejects_text_over_limit():
+def test_speak_accepts_text_over_old_limit():
     response = client.post(
         "/speak",
         json={"text": "x" * 1501, "lang": "en"},
     )
 
-    assert response.status_code == 422
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "audio/mpeg"
+
+    
+def test_speak_rejects_text_over_new_limit():
+    response = client.post(
+        "/speak",
+        json={"text": "x" * 10001, "lang": "en"},
+    )
+
+    assert response.status_code == 422    
 
 

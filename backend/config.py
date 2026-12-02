@@ -12,7 +12,7 @@ class Settings(BaseSettings):
     groq_api_key: str = ""
     groq_model: str = "openai/gpt-oss-120b"
     chroma_path: Path = Path("./data/chroma")
-    max_upload_mb: int = 10
+    max_upload_mb: int = 100
     max_pages: int = 100
     session_ttl_minutes: int = 60
     top_k: int = 4

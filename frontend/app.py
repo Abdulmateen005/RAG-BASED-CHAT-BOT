@@ -17,7 +17,7 @@ def api_request(
     method: str,
     path: str,
     *,
-    timeout: float = 30.0,
+    timeout: float = 300.0,
     **kwargs,
 ) -> httpx.Response:
     try:
